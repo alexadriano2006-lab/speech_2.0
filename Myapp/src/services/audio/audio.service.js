@@ -1,6 +1,10 @@
-export async function iniciarGravacao() {
+const TEMPO_MAXIMO_MS = 10 * 60 * 1000
+
+export async function iniciarGravacao({ onMaxDuration, onError } = {}) {
   if (!navigator.mediaDevices?.getUserMedia) {
-    throw new Error('Acesso ao microfone não disponível neste navegador.')
+    throw new Error(
+      'Acesso ao microfone indisponível. Verifique a conexão segura do navegador.',
+    )
   }
 
   if (typeof MediaRecorder === 'undefined') {
@@ -19,15 +23,102 @@ export async function iniciarGravacao() {
     const recorder = new MediaRecorder(stream)
     const chunks = []
 
-    recorder.addEventListener('dataavailable', (event) => {
-      if (event.data.size > 0) {
-        chunks.push(event.data)
+    let timerId = null
+    let recursosLiberados = false
+
+    function liberarRecursos() {
+      if (recursosLiberados) return
+
+      recursosLiberados = true
+
+      if (timerId !== null) {
+        clearTimeout(timerId)
+        timerId = null
       }
+
+      stream.getTracks().forEach((track) => track.stop())
+    }
+
+    let resolverAudio
+    let rejeitarAudio
+
+    const audioPronto = new Promise((resolve, reject) => {
+      resolverAudio = resolve
+      rejeitarAudio = reject
     })
 
-    recorder.start()
+    // Evita rejeição não tratada caso ocorra um erro
+    // antes de pararGravacao() aguardar o resultado.
+    audioPronto.catch(() => {})
 
-    return { recorder, stream, chunks }
+    recorder.addEventListener('dataavailable', (event) => {
+  if (event.data.size > 0) {
+    chunks.push(event.data)
+  }
+})
+
+recorder.addEventListener(
+  'stop',
+  () => {
+    liberarRecursos()
+
+    const audio = new Blob(chunks, {
+      type: recorder.mimeType || 'audio/webm',
+    })
+
+    if (audio.size === 0) {
+      rejeitarAudio(new Error('A gravação ficou vazia.'))
+      return
+    }
+
+    resolverAudio(audio)
+  },
+  { once: true },
+)
+
+recorder.addEventListener(
+  'error',
+  (event) => {
+    const erro =
+      event.error ||
+      new Error('Erro inesperado durante a gravação.')
+
+    liberarRecursos()
+    rejeitarAudio(erro)
+
+    try {
+      onError?.(erro)
+    } catch (callbackError) {
+      console.error(
+        'Erro ao comunicar falha da gravação:',
+        callbackError,
+      )
+    }
+  },
+  { once: true },
+)
+
+    recorder.start(1000)
+
+    timerId = setTimeout(() => {
+      if (recorder.state !== 'inactive') {
+        try {
+          recorder.stop()
+          onMaxDuration?.()
+        } catch (error) {
+          liberarRecursos()
+          rejeitarAudio(error)
+        }
+      }
+    }, TEMPO_MAXIMO_MS)
+
+    return {
+      recorder,
+      stream,
+      chunks,
+      audioPronto,
+      liberarRecursos,
+    }
   } catch (error) {
     stream.getTracks().forEach((track) => track.stop())
     throw error
@@ -35,51 +126,50 @@ export async function iniciarGravacao() {
 }
 
 export function pararGravacao(sessao) {
-  return new Promise((resolve, reject) => {
-    const { recorder, stream, chunks } = sessao
+  if (!sessao?.recorder || !sessao.audioPronto) {
+    return Promise.reject(new Error('Sessão de gravação inválida.'))
+  }
 
-    function liberarMicrofone() {
-      stream.getTracks().forEach((track) => track.stop())
+  if (sessao.recorder.state !== 'inactive') {
+    try {
+      sessao.recorder.stop()
+    } catch (error) {
+      sessao.liberarRecursos()
+      return Promise.reject(error)
     }
+  }
 
-    recorder.addEventListener(
-      'stop',
-      () => {
-        liberarMicrofone()
+  return sessao.audioPronto
+}
 
-        const audio = new Blob(chunks, {
-          type: recorder.mimeType || 'audio/webm',
-        })
+export function cancelarGravacao(sessao) {
+  if (!sessao) return
 
-        if (audio.size === 0) {
-          reject(new Error('A gravação ficou vazia.'))
-          return
-        }
+  if (sessao.recorder?.state !== 'inactive') {
+    try {
+      sessao.recorder.stop()
+    } catch (error) {
+      console.error('Erro ao encerrar gravador:', error)
+    }
+  }
 
-        resolve(audio)
-      },
-      { once: true },
-    )
-
-    recorder.addEventListener(
-      'error',
-      (event) => {
-        liberarMicrofone()
-        reject(event.error || new Error('Erro durante a gravação.'))
-      },
-      { once: true },
-    )
-
-    recorder.stop()
-  })
+  sessao.liberarRecursos?.()
 }
 
 export async function prepararAudio(file) {
+  if (!file || typeof file.arrayBuffer !== 'function') {
+    throw new Error('Arquivo de áudio inválido.')
+  }
+
   const decodingContext = new AudioContext()
 
   try {
     const buffer = await file.arrayBuffer()
     const decoded = await decodingContext.decodeAudioData(buffer)
+
+    if (!Number.isFinite(decoded.duration) || decoded.duration <= 0) {
+      throw new Error('O áudio não possui duração válida.')
+    }
 
     const sampleRate = 16000
     const frameCount = Math.ceil(decoded.duration * sampleRate)
