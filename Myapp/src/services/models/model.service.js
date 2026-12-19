@@ -1,3 +1,4 @@
+
 import { pipeline } from '@huggingface/transformers'
 
 const MODEL_ID = 'onnx-community/whisper-base'
@@ -28,7 +29,9 @@ export async function carregarModelo(onProgress) {
     transcriber = await loadingPromise
     return transcriber
   } catch (error) {
-    loadingPromise = null
+    transcriber = null
     throw error
+  } finally {
+    loadingPromise = null
   }
 }

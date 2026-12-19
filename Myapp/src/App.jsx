@@ -1,120 +1,212 @@
 
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import './App.css'
 
 import { carregarModelo } from './services/models/model.service'
-
 import {
   iniciarGravacao,
   pararGravacao,
   prepararAudio,
+  cancelarGravacao,
 } from './services/audio/audio.service'
 
 function App() {
-  const [status, setStatus] = useState('Pronto para gravar.')
-  const [progresso, setProgresso] = useState('')
   const [texto, setTexto] = useState('')
+  const [status, setStatus] = useState('Pronto para começar')
   const [gravando, setGravando] = useState(false)
+  const [audioDisponivel, setAudioDisponivel] = useState(false)
   const [processando, setProcessando] = useState(false)
+  const [duracao, setDuracao] = useState(0)
+
+  const [progresso, setProgresso] = useState(0)
+  const [mensagemProgresso, setMensagemProgresso] = useState('')
+  const [tipoProgresso, setTipoProgresso] = useState('idle')
 
   const sessaoRef = useRef(null)
+  const audioRef = useRef(null)
+  const gravandoRef = useRef(false)
+  const processandoRef = useRef(false)
+
+  useEffect(() => {
+    if (!gravando) return
+
+    const intervalo = setInterval(() => {
+      setDuracao((tempo) => tempo + 1)
+    }, 1000)
+
+    return () => clearInterval(intervalo)
+  }, [gravando])
+
+  useEffect(() => {
+    return () => {
+      if (sessaoRef.current) {
+        cancelarGravacao(sessaoRef.current)
+      }
+    }
+  }, [])
+
+  function formatarTempo(segundos) {
+    const minutos = Math.floor(segundos / 60)
+    const restante = segundos % 60
+
+    return `${String(minutos).padStart(2, '0')}:${String(restante).padStart(2, '0')}`
+  }
+
+  function atualizarProgresso(valor, mensagem, tipo = 'determinate') {
+    setProgresso(Math.min(100, Math.max(0, valor)))
+    setMensagemProgresso(mensagem)
+    setTipoProgresso(tipo)
+  }
 
   async function iniciar() {
+    if (gravandoRef.current || processandoRef.current) return
+
     try {
       setStatus('Solicitando acesso ao microfone...')
+      setDuracao(0)
+      setTexto('')
+      setAudioDisponivel(false)
+      audioRef.current = null
 
-      const sessao = await iniciarGravacao()
+      atualizarProgresso(0, '', 'idle')
+
+      const sessao = await iniciarGravacao({
+        onMaxDuration: () => finalizar(),
+        onError: (error) => {
+          console.error('Erro na gravação:', error)
+          gravandoRef.current = false
+          sessaoRef.current = null
+          setGravando(false)
+          setStatus('Não foi possível continuar a gravação.')
+        },
+      })
 
       sessaoRef.current = sessao
+      gravandoRef.current = true
 
-      setTexto('')
-      setProgresso('')
       setGravando(true)
-      setStatus('Gravando áudio...')
+      setStatus('Gravando áudio')
     } catch (error) {
-      console.error(error)
-      setStatus(`Erro ao iniciar gravação: ${error.message}`)
+      console.error('Erro ao iniciar gravação:', error)
+      setStatus(error.message || 'Não foi possível acessar o microfone.')
+      setGravando(false)
+      gravandoRef.current = false
     }
   }
 
   async function finalizar() {
-    if (!sessaoRef.current) return
+    if (!gravandoRef.current || !sessaoRef.current) return
+
+    gravandoRef.current = false
+    setGravando(false)
+    setStatus('Finalizando gravação...')
+
+    const sessao = sessaoRef.current
 
     try {
-      setStatus('Finalizando gravação...')
+      const audio = await pararGravacao(sessao)
 
-      const audio = await pararGravacao(sessaoRef.current)
-
-      sessaoRef.current = null
-      setGravando(false)
-
-      await transcreverAudio(audio)
+      audioRef.current = audio
+      setAudioDisponivel(true)
+      setStatus('Áudio pronto para transcrição')
     } catch (error) {
-      console.error(error)
-      setStatus(`Erro ao finalizar gravação: ${error.message}`)
+      console.error('Erro ao finalizar gravação:', error)
+      setStatus(error.message || 'Erro ao finalizar gravação.')
+      setAudioDisponivel(false)
     } finally {
       sessaoRef.current = null
-      setGravando(false)
     }
   }
 
-  async function transcreverAudio(arquivo) {
+  async function transcrever() {
+    if (
+      !audioRef.current ||
+      processandoRef.current ||
+      gravandoRef.current
+    ) {
+      return
+    }
+
+    processandoRef.current = true
     setProcessando(true)
-    setTexto('')
-    setProgresso('')
+    setStatus('Preparando transcrição...')
+    atualizarProgresso(5, 'Preparando áudio...', 'indeterminate')
 
     try {
-      setStatus('Preparando áudio...')
+      const audio = await prepararAudio(audioRef.current)
 
-      const audio = await prepararAudio(arquivo)
-
-      setStatus('Carregando modelo Whisper...')
+      setStatus('Carregando modelo de transcrição...')
+      atualizarProgresso(10, 'Carregando modelo...', 'determinate')
 
       const transcriber = await carregarModelo((progress) => {
-        if (progress.status === 'progress' && progress.file) {
-          setProgresso(
-            `${progress.file}: ${Math.round(progress.progress)}%`,
-          )
-        }
-      })
+  if (progress.status === 'progress') {
+    const percentual = Math.round(progress.progress || 0)
+
+    atualizarProgresso(
+      Math.max(10, percentual),
+      `Carregando · ${percentual}%`,
+      'determinate',
+    )
+  } else {
+    setMensagemProgresso('Carregando...')
+  }
+})
 
       setStatus('Transcrevendo áudio...')
+      atualizarProgresso(95, 'Transcrevendo áudio...', 'indeterminate')
 
       const resultado = await transcriber(audio, {
         language: 'portuguese',
         task: 'transcribe',
       })
 
-      setTexto(resultado.text ?? '')
-      setStatus('Transcrição concluída!')
-      setProgresso('')
+      setTexto(resultado.text?.trim() || 'Nenhum texto foi identificado.')
+      setStatus('Transcrição concluída')
+      atualizarProgresso(100, 'Transcrição concluída', 'complete')
     } catch (error) {
-      console.error(error)
-      setStatus(`Erro na transcrição: ${error.message}`)
+      console.error('Erro na transcrição:', error)
+      setStatus(error.message || 'Erro ao realizar transcrição.')
+      atualizarProgresso(0, 'Não foi possível concluir a transcrição', 'error')
     } finally {
+      processandoRef.current = false
       setProcessando(false)
     }
   }
 
   function limpar() {
-    if (processando || gravando) return
+    if (gravandoRef.current || processandoRef.current) return
 
+    audioRef.current = null
     setTexto('')
-    setProgresso('')
-    setStatus('Pronto para gravar.')
+    setStatus('Pronto para começar')
+    setDuracao(0)
+    setAudioDisponivel(false)
+    atualizarProgresso(0, '', 'idle')
   }
 
   return (
     <main className="speech-page">
       <section className="speech-card">
-
         <header className="speech-header">
-          <h1>Speech 2.0</h1>
-          <p>Transcrição inteligente de áudio</p>
+          <div className="brand">
+            <div className="brand-icon">S</div>
+            <div>
+              <h1>Speech 2.0</h1>
+              <p>Transcrição de áudio</p>
+            </div>
+          </div>
+
+          <span className="version-label">LOCAL</span>
         </header>
 
-        <div className="transcription-wrapper">
+        <section className="workspace">
+          <div className="workspace-heading">
+            <label htmlFor="transcription">Texto transcrito</label>
+            <span>{texto.length} caracteres</span>
+          </div>
+
           <textarea
+            id="transcription"
             className="transcription-input"
             value={texto}
             onChange={(event) => setTexto(event.target.value)}
@@ -122,57 +214,102 @@ function App() {
             disabled={processando}
           />
 
-          <button
-            type="button"
-            className={`microphone-button ${gravando ? 'recording' : ''}`}
-            onClick={gravando ? finalizar : iniciar}
-            disabled={processando}
-            title={gravando ? 'Parar gravação' : 'Iniciar gravação'}
-            aria-label={gravando ? 'Parar gravação' : 'Iniciar gravação'}
-          >
-            <svg
-              viewBox="0 0 24 24"
-              width="25"
-              height="25"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
+          <div className={`progress-area ${tipoProgresso}`}>
+            <div className="progress-info">
+              <span>{mensagemProgresso || status}</span>
+              {tipoProgresso === 'determinate' ||
+              tipoProgresso === 'complete' ? (
+                <span>{progresso}%</span>
+              ) : null}
+            </div>
+
+            <div
+              className="progress-track"
+              role="progressbar"
+              aria-label="Progresso da transcrição"
+              aria-valuemin="0"
+              aria-valuemax="100"
+              aria-valuenow={progresso}
             >
-              <rect x="9" y="2" width="6" height="12" rx="3" />
-              <path d="M5 10v2a7 7 0 0 0 14 0v-2" />
-              <path d="M12 19v3" />
-              <path d="M8 22h8" />
-            </svg>
-          </button>
-        </div>
+              <div
+                className="progress-fill"
+                style={{ width: `${progresso}%` }}
+              />
+            </div>
+          </div>
 
-        <div className="speech-status" aria-live="polite">
-          <span
-            className={`status-indicator ${
-              gravando ? 'active' : processando ? 'processing' : ''
-            }`}
-          />
+          <div className="workspace-divider" />
 
+          <div className="control-row">
+            <div className="recorder-info">
+              <span className={`record-dot ${gravando ? 'active' : ''}`} />
+
+              <div className="recorder-labels">
+                <strong>
+                  {gravando ? 'Gravando áudio' : 'Gravador'}
+                </strong>
+                <span>
+                  {gravando
+                    ? 'Microfone em uso'
+                    : audioDisponivel
+                      ? 'Áudio pronto'
+                      : 'Aguardando gravação'}
+                </span>
+              </div>
+
+              <span className="recorder-timer">
+                {formatarTempo(duracao)}
+              </span>
+            </div>
+
+            <button
+              className={`record-button ${gravando ? 'is-recording' : ''}`}
+              onClick={gravando ? finalizar : iniciar}
+              disabled={processando}
+              title={gravando ? 'Parar gravação' : 'Iniciar gravação'}
+            >
+              <span className="record-button-icon">
+                {gravando ? '■' : '●'}
+              </span>
+              {gravando ? 'Parar' : 'Gravar'}
+            </button>
+          </div>
+
+          <div className="workspace-divider light" />
+
+          <div className="action-row">
+            <button
+              className="clear-button"
+              onClick={limpar}
+              disabled={gravando || processando}
+            >
+              Limpar
+            </button>
+
+            <button
+              className="transcribe-button"
+              onClick={transcrever}
+              disabled={!audioDisponivel || gravando || processando}
+            >
+              {processando ? (
+                <>
+                  <span className="button-spinner" />
+                  Processando
+                </>
+              ) : (
+                <>
+                  <span className="transcribe-icon">↗</span>
+                  Transcrever áudio
+                </>
+              )}
+            </button>
+          </div>
+        </section>
+
+        <footer className="speech-footer">
+          <span className={`footer-indicator ${processando ? 'busy' : ''}`} />
           <span>{status}</span>
-        </div>
-
-        {progresso && (
-          <p className="speech-progress">{progresso}</p>
-        )}
-
-        <div className="speech-actions">
-          <button
-            type="button"
-            className="clear-button"
-            onClick={limpar}
-            disabled={processando || gravando || !texto}
-          >
-            Limpar texto
-          </button>
-        </div>
-
+        </footer>
       </section>
     </main>
   )
