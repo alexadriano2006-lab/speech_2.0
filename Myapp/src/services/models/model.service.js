@@ -1,7 +1,7 @@
 
 import { pipeline } from '@huggingface/transformers'
 
-const MODEL_ID = 'onnx-community/whisper-base'
+const MODEL_ID = 'onnx-community/whisper-small'
 
 let transcriber = null
 let loadingPromise = null

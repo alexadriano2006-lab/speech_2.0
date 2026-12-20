@@ -64,7 +64,6 @@ function App() {
     try {
       setStatus('Solicitando acesso ao microfone...')
       setDuracao(0)
-      setTexto('')
       setAudioDisponivel(false)
       audioRef.current = null
 
@@ -160,7 +159,13 @@ function App() {
         task: 'transcribe',
       })
 
-      setTexto(resultado.text?.trim() || 'Nenhum texto foi identificado.')
+      const novoTexto = resultado.text?.trim() || 'Nenhum texto foi identificado.';
+
+      setTexto((textoAtual) =>
+        textoAtual.trim()
+          ? `${textoAtual}\n${novoTexto}`
+          : novoTexto
+      );
       setStatus('Transcrição concluída')
       atualizarProgresso(100, 'Transcrição concluída', 'complete')
     } catch (error) {
