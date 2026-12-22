@@ -20,6 +20,10 @@ export async function iniciarGravacao({ onMaxDuration, onError } = {}) {
     },
   })
 
+  const configuracoesAudio = stream.getAudioTracks()[0].getSettings()
+
+  console.log('Configurações do microfone:', configuracoesAudio)
+
   try {
     const recorder = new MediaRecorder(stream)
     const chunks = []

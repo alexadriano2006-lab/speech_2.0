@@ -117,66 +117,96 @@ function App() {
     }
   }
 
-  async function transcrever() {
-    if (
-      !audioRef.current ||
-      processandoRef.current ||
-      gravandoRef.current
-    ) {
-      return
+
+async function transcrever() {
+  if (
+    !audioRef.current ||
+    processandoRef.current ||
+    gravandoRef.current
+  ) {
+    return
+  }
+
+  processandoRef.current = true
+  setProcessando(true)
+
+  const inicio = performance.now()
+
+  try {
+    setStatus('Preparando transcrição...')
+    atualizarProgresso(5, 'Preparando áudio e verificando modelo...', 'indeterminate')
+
+    // Acompanha o carregamento do modelo.
+    const onProgress = (progress) => {
+      if (progress.status === 'progress') {
+        const percentual = Math.round(progress.progress || 0)
+
+        setMensagemProgresso(
+          `Carregando modelo · ${percentual}%`
+        )
+      }
     }
 
-    processandoRef.current = true
-    setProcessando(true)
-    setStatus('Preparando transcrição...')
-    atualizarProgresso(5, 'Preparando áudio...', 'indeterminate')
+    // Executa as duas operações simultaneamente.
+    console.time('Preparação do áudio')
+    console.time('Carregamento do modelo')
 
-    try {
-      const audio = await prepararAudio(audioRef.current)
+    const [audio, transcriber] = await Promise.all([
+      prepararAudio(audioRef.current),
+      carregarModelo(onProgress),
+    ])
 
-      setStatus('Carregando modelo de transcrição...')
-      atualizarProgresso(10, 'Carregando modelo...', 'determinate')
+    console.timeEnd('Preparação do áudio')
+    console.timeEnd('Carregamento do modelo')
 
-      const transcriber = await carregarModelo((progress) => {
-  if (progress.status === 'progress') {
-    const percentual = Math.round(progress.progress || 0)
+    setStatus('Transcrevendo áudio...')
+    atualizarProgresso(
+      95,
+      'Whisper processando áudio...',
+      'indeterminate'
+    )
+
+    console.time('Inferência Whisper')
+
+    const resultado = await transcriber(audio, {
+      language: 'portuguese',
+      task: 'transcribe',
+    })
+
+    console.timeEnd('Inferência Whisper')
+
+    const novoTexto =
+      resultado.text?.trim() || 'Nenhum texto foi identificado.'
+
+    setTexto((textoAtual) =>
+      textoAtual.trim()
+        ? `${textoAtual}\n${novoTexto}`
+        : novoTexto
+    )
+
+    setStatus('Transcrição concluída')
+    atualizarProgresso(100, 'Transcrição concluída', 'complete')
+
+    console.log(
+      `Tempo total: ${((performance.now() - inicio) / 1000).toFixed(2)} segundos`
+    )
+
+  } catch (error) {
+    console.error('Erro na transcrição:', error)
+
+    setStatus(error.message || 'Erro ao realizar transcrição.')
 
     atualizarProgresso(
-      Math.max(10, percentual),
-      `Carregando · ${percentual}%`,
-      'determinate',
+      0,
+      'Não foi possível concluir a transcrição',
+      'error'
     )
-  } else {
-    setMensagemProgresso('Carregando...')
+
+  } finally {
+    processandoRef.current = false
+    setProcessando(false)
   }
-})
-
-      setStatus('Transcrevendo áudio...')
-      atualizarProgresso(95, 'Transcrevendo áudio...', 'indeterminate')
-
-      const resultado = await transcriber(audio, {
-        language: 'portuguese',
-        task: 'transcribe',
-      })
-
-      const novoTexto = resultado.text?.trim() || 'Nenhum texto foi identificado.';
-
-      setTexto((textoAtual) =>
-        textoAtual.trim()
-          ? `${textoAtual}\n${novoTexto}`
-          : novoTexto
-      );
-      setStatus('Transcrição concluída')
-      atualizarProgresso(100, 'Transcrição concluída', 'complete')
-    } catch (error) {
-      console.error('Erro na transcrição:', error)
-      setStatus(error.message || 'Erro ao realizar transcrição.')
-      atualizarProgresso(0, 'Não foi possível concluir a transcrição', 'error')
-    } finally {
-      processandoRef.current = false
-      setProcessando(false)
-    }
-  }
+}
 
   function limpar() {
     if (gravandoRef.current || processandoRef.current) return
