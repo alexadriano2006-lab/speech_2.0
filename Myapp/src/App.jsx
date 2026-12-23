@@ -1,14 +1,17 @@
 
 import { useEffect, useRef, useState } from 'react'
 import './App.css'
-
-import { carregarModelo } from './services/models/model.service'
 import {
   iniciarGravacao,
   pararGravacao,
   prepararAudio,
   cancelarGravacao,
 } from './services/audio/audio.service'
+
+import {
+  transcreverAudio,
+  encerrarWorker,
+} from './services/transcription/transcribe'
 
 function App() {
   const [texto, setTexto] = useState('')
@@ -38,12 +41,14 @@ function App() {
   }, [gravando])
 
   useEffect(() => {
-    return () => {
-      if (sessaoRef.current) {
-        cancelarGravacao(sessaoRef.current)
-      }
+  return () => {
+    if (sessaoRef.current) {
+      cancelarGravacao(sessaoRef.current)
     }
-  }, [])
+
+    encerrarWorker()
+  }
+}, [])
 
   function formatarTempo(segundos) {
     const minutos = Math.floor(segundos / 60)
@@ -117,6 +122,7 @@ function App() {
     }
   }
 
+  
 
 async function transcrever() {
   if (
@@ -134,58 +140,66 @@ async function transcrever() {
 
   try {
     setStatus('Preparando transcrição...')
-    atualizarProgresso(5, 'Preparando áudio e verificando modelo...', 'indeterminate')
 
-    // Acompanha o carregamento do modelo.
-    const onProgress = (progress) => {
-      if (progress.status === 'progress') {
-        const percentual = Math.round(progress.progress || 0)
+    atualizarProgresso(
+      5,
+      'Preparando áudio...',
+      'indeterminate'
+    )
 
-        setMensagemProgresso(
-          `Carregando modelo · ${percentual}%`
-        )
-      }
-    }
-
-    // Executa as duas operações simultaneamente.
     console.time('Preparação do áudio')
-    console.time('Carregamento do modelo')
 
-    const [audio, transcriber] = await Promise.all([
-      prepararAudio(audioRef.current),
-      carregarModelo(onProgress),
-    ])
+    const audio = await prepararAudio(audioRef.current)
 
     console.timeEnd('Preparação do áudio')
-    console.timeEnd('Carregamento do modelo')
+
+    console.log('Duração do áudio:', audio.length / 16000, 'segundos')
+    console.log('Memória do áudio:', (audio.byteLength / 1024 / 1024).toFixed(2), 'MB')
+
+    console.timeEnd('Preparação do áudio')
 
     setStatus('Transcrevendo áudio...')
+
     atualizarProgresso(
-      95,
-      'Whisper processando áudio...',
+      10,
+      'Enviando áudio para o Worker...',
       'indeterminate'
     )
 
     console.time('Inferência Whisper')
 
-    const resultado = await transcriber(audio, {
-      language: 'portuguese',
-      task: 'transcribe',
+    const novoTexto = await transcreverAudio(audio, {
+      onProgress: (progress) => {
+        if (progress.status === 'progress') {
+          const percentual = Math.round(progress.progress || 0)
+
+          setMensagemProgresso(
+            `Carregando modelo · ${percentual}%`
+          )
+        }
+      },
+
+      onStatus: (mensagem) => {
+        setStatus(mensagem)
+        setMensagemProgresso(mensagem)
+      },
     })
 
     console.timeEnd('Inferência Whisper')
 
-    const novoTexto =
-      resultado.text?.trim() || 'Nenhum texto foi identificado.'
-
     setTexto((textoAtual) =>
       textoAtual.trim()
-        ? `${textoAtual}\n${novoTexto}`
-        : novoTexto
+        ? `${textoAtual}\n${novoTexto || 'Nenhum texto foi identificado.'}`
+        : novoTexto || 'Nenhum texto foi identificado.'
     )
 
     setStatus('Transcrição concluída')
-    atualizarProgresso(100, 'Transcrição concluída', 'complete')
+
+    atualizarProgresso(
+      100,
+      'Transcrição concluída',
+      'complete'
+    )
 
     console.log(
       `Tempo total: ${((performance.now() - inicio) / 1000).toFixed(2)} segundos`
@@ -207,6 +221,8 @@ async function transcrever() {
     setProcessando(false)
   }
 }
+
+
 
   function limpar() {
     if (gravandoRef.current || processandoRef.current) return
