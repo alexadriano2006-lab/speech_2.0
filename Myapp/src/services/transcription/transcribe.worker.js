@@ -50,12 +50,33 @@ self.addEventListener('message', async (event) => {
       message: 'Transcrevendo áudio...',
     })
 
-    const resultado = await modelo(audio, {
-      language: 'portuguese',
-      task: 'transcribe',
-      chunk_length_s: 30,
-      stride_length_s: 5,
-    })
+const duracaoAudio = audio.length / 16000
+
+const inicio = performance.now()
+
+const resultado = await modelo(audio, {
+  language: 'portuguese',
+  task: 'transcribe',
+  chunk_length_s: 30,
+  stride_length_s: 5,
+})
+
+const tempoMs = performance.now() - inicio
+const tempoSegundos = tempoMs / 1000
+
+const texto = resultado.text?.trim() || ''
+const caracteres = texto.length
+
+const velocidade = duracaoAudio / tempoSegundos
+const caracteresPorSegundo = caracteres / tempoSegundos
+
+console.table({
+  duracaoAudio: duracaoAudio.toFixed(2) + ' s',
+  inferencia: tempoSegundos.toFixed(2) + ' s',
+  caracteres,
+  velocidadeAudio: velocidade.toFixed(3) + 'x',
+  caracteresPorSegundo: caracteresPorSegundo.toFixed(2),
+})
 
     self.postMessage({
       type: 'result',
